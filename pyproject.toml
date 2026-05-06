@@ -1,5 +1,5 @@
 [project]
-name = "docker-diagnostics-mcp"
+name = "docker-buddy-mcp"
 version = "0.1.0"
 description = "A Python MCP server for conversational Docker diagnostics."
 readme = "README.md"
@@ -9,11 +9,11 @@ dependencies = [
 ]
 
 [project.scripts]
-docker-diagnostics-mcp = "docker_diagnostics_mcp.server:main"
+docker-buddy-mcp = "docker_buddy_mcp.server:main"
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/docker_diagnostics_mcp"]
+packages = ["src/docker_buddy_mcp"]

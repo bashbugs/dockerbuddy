@@ -4,12 +4,12 @@ import os
 import re
 from typing import Any
 
-from docker_diagnostics_mcp.docker_client import DockerClient, DockerError
+from docker_buddy_mcp.docker_client import DockerClient, DockerError
 
 
 CONTAINER_REF_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 MAX_LOG_BYTES = 256_000
-MUTATIONS_ENV_VAR = "DOCKER_DIAGNOSTICS_ALLOW_MUTATIONS"
+MUTATIONS_ENV_VAR = "DOCKER_BUDDY_ALLOW_MUTATIONS"
 
 
 def ok(data: Any) -> dict[str, Any]:

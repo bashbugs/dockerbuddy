@@ -4,8 +4,8 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
-from docker_diagnostics_mcp.docker_client import DockerClient
-from docker_diagnostics_mcp.tools import (
+from docker_buddy_mcp.docker_client import DockerClient
+from docker_buddy_mcp.tools import (
     container_stats_tool,
     diagnose_container_tool,
     docker_disk_usage_tool,
@@ -16,7 +16,7 @@ from docker_diagnostics_mcp.tools import (
 )
 
 
-mcp = FastMCP("docker-diagnostics")
+mcp = FastMCP("docker-buddy")
 docker = DockerClient()
 
 

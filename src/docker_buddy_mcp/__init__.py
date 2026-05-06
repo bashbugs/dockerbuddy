@@ -1,4 +1,4 @@
-"""Docker Diagnostics MCP server."""
+"""Docker Buddy MCP server."""
 
 __all__ = ["__version__"]
 

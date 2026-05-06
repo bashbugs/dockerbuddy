@@ -5,8 +5,8 @@ import unittest
 
 import path_bootstrap  # noqa: F401
 
-from docker_diagnostics_mcp.docker_client import DockerResult
-from docker_diagnostics_mcp.tools import (
+from docker_buddy_mcp.docker_client import DockerResult
+from docker_buddy_mcp.tools import (
     MUTATIONS_ENV_VAR,
     diagnose_container_tool,
     inspect_container_tool,

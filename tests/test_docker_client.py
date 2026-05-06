@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import path_bootstrap  # noqa: F401
 
-from docker_diagnostics_mcp.docker_client import DockerClient, DockerError
+from docker_buddy_mcp.docker_client import DockerClient, DockerError
 
 
 class DockerClientTests(unittest.TestCase):

@@ -1,4 +1,4 @@
-# Docker Diagnostics MCP
+# Docker Buddy MCP
 
 A Python MCP server that exposes Docker diagnostics as conversational tools.
 
@@ -29,20 +29,20 @@ pip install -e .
 ## Run
 
 ```powershell
-docker-diagnostics-mcp
+docker-buddy-mcp
 ```
 
 Or:
 
 ```powershell
-python -m docker_diagnostics_mcp.server
+python -m docker_buddy_mcp.server
 ```
 
 To enable pruning in a local test session:
 
 ```powershell
-$env:DOCKER_DIAGNOSTICS_ALLOW_MUTATIONS = "true"
-docker-diagnostics-mcp
+$env:DOCKER_BUDDY_ALLOW_MUTATIONS = "true"
+docker-buddy-mcp
 ```
 
 ## Test
@@ -65,7 +65,7 @@ To test the installed package:
 - Log output is tail-limited and capped to avoid oversized responses.
 - Pruning previews by default.
 - Confirmed pruning requires both `confirm=true` and
-  `DOCKER_DIAGNOSTICS_ALLOW_MUTATIONS=true`.
+  `DOCKER_BUDDY_ALLOW_MUTATIONS=true`.
 
 ## Tools
 
@@ -100,7 +100,7 @@ Summarizes Docker disk usage with `docker system df`.
 
 Defaults to preview mode. To actually prune images, call with `confirm=true`.
 Mutating actions are also disabled unless the server environment includes
-`DOCKER_DIAGNOSTICS_ALLOW_MUTATIONS=true`.
+`DOCKER_BUDDY_ALLOW_MUTATIONS=true`.
 
 When `dangling_only=false`, Docker will prune all unused images.
 
@@ -109,8 +109,8 @@ When `dangling_only=false`, Docker will prune all unused images.
 ```json
 {
   "mcpServers": {
-    "docker-diagnostics": {
-      "command": "docker-diagnostics-mcp"
+    "docker-buddy": {
+      "command": "docker-buddy-mcp"
     }
   }
 }
