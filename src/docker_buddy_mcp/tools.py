@@ -8,6 +8,7 @@ from docker_buddy_mcp.docker_client import DockerClient, DockerError
 
 
 CONTAINER_REF_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+COMPOSE_PROJECT_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 MAX_LOG_BYTES = 256_000
 MUTATIONS_ENV_VAR = "DOCKER_BUDDY_ALLOW_MUTATIONS"
 
@@ -37,6 +38,17 @@ def validate_since(since: str) -> str:
         raise DockerError("Since value cannot be empty.")
     if len(candidate) > 80 or any(ord(character) < 32 for character in candidate):
         raise DockerError("Since value is too long or contains control characters.")
+    return candidate
+
+
+def validate_compose_project(project: str) -> str:
+    candidate = project.strip()
+    if not candidate:
+        raise DockerError("Compose project name is required.")
+    if not COMPOSE_PROJECT_PATTERN.fullmatch(candidate):
+        raise DockerError(
+            "Compose project contains unsupported characters. Use a Docker Compose project name."
+        )
     return candidate
 
 
@@ -161,6 +173,31 @@ def summarize_container_diagnosis(
     }
 
 
+SEVERITY_ORDER = {"critical": 0, "warning": 1, "ok": 2}
+
+
+def severity_sort_key(item: dict[str, Any]) -> tuple[int, str]:
+    severity = item.get("severity") or "ok"
+    name = item.get("name") or item.get("container") or ""
+    return (SEVERITY_ORDER.get(severity, 99), name)
+
+
+def compose_metadata_from_inspect(inspect_data: dict[str, Any]) -> dict[str, Any] | None:
+    labels = inspect_data.get("labels") or {}
+    project = labels.get("com.docker.compose.project")
+    if not project:
+        return None
+
+    return {
+        "project": project,
+        "service": labels.get("com.docker.compose.service"),
+        "container_number": labels.get("com.docker.compose.container-number"),
+        "config_files": labels.get("com.docker.compose.project.config_files"),
+        "working_dir": labels.get("com.docker.compose.project.working_dir"),
+        "oneoff": labels.get("com.docker.compose.oneoff"),
+    }
+
+
 def list_containers_tool(client: DockerClient, all: bool = False) -> dict[str, Any]:
     args = ["ps", "--format", "{{json .}}"]
     if all:
@@ -241,17 +278,36 @@ def diagnose_container_tool(
             raise DockerError("Container was not found.")
 
         inspect_data = normalize_container_inspect(raw[0])
-        stats = client.json_lines(
-            "stats",
-            "--no-stream",
-            "--format",
-            "{{json .}}",
-            container_ref,
-        )
-        logs_result = client.run("logs", "--tail", str(safe_tail), container_ref, timeout_seconds=15)
-        logs, logs_truncated = truncate_text(logs_result.stdout)
-        stderr, stderr_truncated = truncate_text(logs_result.stderr)
+        stats: list[dict[str, Any]] = []
+        collection_errors: list[str] = []
+
+        if inspect_data.get("running"):
+            try:
+                stats = client.json_lines(
+                    "stats",
+                    "--no-stream",
+                    "--format",
+                    "{{json .}}",
+                    container_ref,
+                )
+            except DockerError as exc:
+                collection_errors.append(f"Could not collect stats: {exc}")
+
+        try:
+            logs_result = client.run("logs", "--tail", str(safe_tail), container_ref, timeout_seconds=15)
+        except DockerError as exc:
+            collection_errors.append(f"Could not collect logs: {exc}")
+            logs_result = None
+
+        logs_stdout = logs_result.stdout if logs_result else ""
+        logs_stderr = logs_result.stderr if logs_result else ""
+        logs, logs_truncated = truncate_text(logs_stdout)
+        stderr, stderr_truncated = truncate_text(logs_stderr)
         summary = summarize_container_diagnosis(inspect_data, stats, logs, stderr)
+        if collection_errors:
+            summary["issues"].extend(collection_errors)
+            if summary["severity"] == "ok":
+                summary["severity"] = "warning"
 
         return ok(
             {
@@ -265,6 +321,323 @@ def diagnose_container_tool(
                     "stderr": stderr,
                     "truncated": logs_truncated or stderr_truncated,
                 },
+            }
+        )
+    except DockerError as exc:
+        return error(exc)
+
+
+def diagnose_all_containers_tool(
+    client: DockerClient,
+    tail: int = 25,
+    include_ok: bool = True,
+    include_logs: bool = False,
+    limit: int = 50,
+) -> dict[str, Any]:
+    try:
+        safe_tail = min(clamp_tail(tail), 100)
+        safe_limit = max(1, min(limit, 100))
+        containers = client.json_lines("ps", "--all", "--format", "{{json .}}")
+        diagnostics: list[dict[str, Any]] = []
+        errors: list[dict[str, str]] = []
+
+        for container in containers[:safe_limit]:
+            container_ref = container.get("Names") or container.get("ID")
+            if not container_ref:
+                errors.append({"container": "<unknown>", "error": "Container has no name or id."})
+                continue
+
+            diagnosis = diagnose_container_tool(client, container_ref, tail=safe_tail)
+            if not diagnosis["ok"]:
+                errors.append({"container": container_ref, "error": diagnosis["error"]})
+                continue
+
+            data = diagnosis["data"]
+            summary = data["summary"]
+            inspect_data = data["inspect"]
+            item = {
+                "container": data["container"],
+                "id": inspect_data.get("id"),
+                "name": inspect_data.get("name"),
+                "image": inspect_data.get("image"),
+                "severity": summary.get("severity"),
+                "status": summary.get("status"),
+                "running": inspect_data.get("running"),
+                "healthy": inspect_data.get("healthy"),
+                "restart_count": inspect_data.get("restart_count"),
+                "issues": summary.get("issues", []),
+                "recommendations": summary.get("recommendations", []),
+                "stats": data.get("stats", []),
+            }
+            if include_logs:
+                item["logs"] = data.get("logs")
+
+            if include_ok or item["severity"] != "ok":
+                diagnostics.append(item)
+
+        diagnostics.sort(key=severity_sort_key)
+        counts = {"critical": 0, "warning": 0, "ok": 0}
+        for item in diagnostics:
+            severity = item.get("severity") or "ok"
+            if severity in counts:
+                counts[severity] += 1
+
+        highest_severity = "ok"
+        if counts["critical"]:
+            highest_severity = "critical"
+        elif counts["warning"]:
+            highest_severity = "warning"
+
+        return ok(
+            {
+                "summary": {
+                    "highest_severity": highest_severity,
+                    "total_containers": len(containers),
+                    "scanned": min(len(containers), safe_limit),
+                    "returned": len(diagnostics),
+                    "counts": counts,
+                    "errors": len(errors),
+                },
+                "containers": diagnostics,
+                "errors": errors,
+            }
+        )
+    except DockerError as exc:
+        return error(exc)
+
+
+def list_compose_projects_tool(client: DockerClient) -> dict[str, Any]:
+    try:
+        containers = client.json_lines("ps", "--all", "--format", "{{json .}}")
+        projects: dict[str, dict[str, Any]] = {}
+        errors: list[dict[str, str]] = []
+
+        for container in containers:
+            container_ref = container.get("Names") or container.get("ID")
+            if not container_ref:
+                continue
+
+            try:
+                raw = client.json_document("inspect", container_ref)
+            except DockerError as exc:
+                errors.append({"container": container_ref, "error": str(exc)})
+                continue
+            if not raw:
+                continue
+
+            inspect_data = normalize_container_inspect(raw[0])
+            compose = compose_metadata_from_inspect(inspect_data)
+            if not compose:
+                continue
+
+            project_name = compose["project"]
+            project = projects.setdefault(
+                project_name,
+                {
+                    "project": project_name,
+                    "config_files": compose.get("config_files"),
+                    "working_dir": compose.get("working_dir"),
+                    "services": {},
+                    "containers": 0,
+                    "running": 0,
+                    "stopped": 0,
+                    "unhealthy": 0,
+                },
+            )
+            service_name = compose.get("service") or "<unknown>"
+            service = project["services"].setdefault(
+                service_name,
+                {"service": service_name, "containers": 0, "running": 0, "stopped": 0, "unhealthy": 0},
+            )
+
+            project["containers"] += 1
+            service["containers"] += 1
+            if inspect_data.get("running"):
+                project["running"] += 1
+                service["running"] += 1
+            else:
+                project["stopped"] += 1
+                service["stopped"] += 1
+            if inspect_data.get("healthy") and inspect_data.get("healthy") != "healthy":
+                project["unhealthy"] += 1
+                service["unhealthy"] += 1
+
+        result = []
+        for project in projects.values():
+            project["services"] = sorted(project["services"].values(), key=lambda item: item["service"])
+            result.append(project)
+
+        result.sort(key=lambda item: item["project"])
+        return ok({"projects": result, "errors": errors})
+    except DockerError as exc:
+        return error(exc)
+
+
+def compose_project_status_tool(client: DockerClient, project: str) -> dict[str, Any]:
+    try:
+        project_name = validate_compose_project(project)
+        containers = client.json_lines(
+            "ps",
+            "--all",
+            "--filter",
+            f"label=com.docker.compose.project={project_name}",
+            "--format",
+            "{{json .}}",
+        )
+        services: dict[str, dict[str, Any]] = {}
+        container_items: list[dict[str, Any]] = []
+        errors: list[dict[str, str]] = []
+
+        for container in containers:
+            container_ref = container.get("Names") or container.get("ID")
+            if not container_ref:
+                continue
+
+            try:
+                raw = client.json_document("inspect", container_ref)
+            except DockerError as exc:
+                errors.append({"container": container_ref, "error": str(exc)})
+                continue
+            if not raw:
+                continue
+
+            inspect_data = normalize_container_inspect(raw[0])
+            compose = compose_metadata_from_inspect(inspect_data)
+            if not compose or compose.get("project") != project_name:
+                continue
+
+            service_name = compose.get("service") or "<unknown>"
+            item = {
+                "container": container_ref,
+                "id": inspect_data.get("id"),
+                "name": inspect_data.get("name"),
+                "service": service_name,
+                "image": inspect_data.get("image"),
+                "status": inspect_data.get("status"),
+                "running": inspect_data.get("running"),
+                "healthy": inspect_data.get("healthy"),
+                "restart_count": inspect_data.get("restart_count"),
+                "ports": inspect_data.get("ports"),
+            }
+            container_items.append(item)
+
+            service = services.setdefault(
+                service_name,
+                {"service": service_name, "containers": 0, "running": 0, "stopped": 0, "unhealthy": 0},
+            )
+            service["containers"] += 1
+            if inspect_data.get("running"):
+                service["running"] += 1
+            else:
+                service["stopped"] += 1
+            if inspect_data.get("healthy") and inspect_data.get("healthy") != "healthy":
+                service["unhealthy"] += 1
+
+        if not container_items:
+            raise DockerError(f"No Docker Compose containers found for project '{project_name}'.")
+
+        total = len(container_items)
+        running = sum(1 for item in container_items if item["running"])
+        stopped = total - running
+        unhealthy = sum(1 for item in container_items if item["healthy"] and item["healthy"] != "healthy")
+        highest_severity = "ok"
+        if stopped or unhealthy:
+            highest_severity = "critical"
+
+        container_items.sort(key=lambda item: (item["service"], item["name"] or item["container"]))
+        service_items = sorted(services.values(), key=lambda item: item["service"])
+        return ok(
+            {
+                "project": project_name,
+                "summary": {
+                    "highest_severity": highest_severity,
+                    "services": len(service_items),
+                    "containers": total,
+                    "running": running,
+                    "stopped": stopped,
+                    "unhealthy": unhealthy,
+                    "errors": len(errors),
+                },
+                "services": service_items,
+                "containers": container_items,
+                "errors": errors,
+            }
+        )
+    except DockerError as exc:
+        return error(exc)
+
+
+def diagnose_compose_project_tool(
+    client: DockerClient,
+    project: str,
+    tail: int = 25,
+    include_logs: bool = False,
+) -> dict[str, Any]:
+    try:
+        project_name = validate_compose_project(project)
+        status = compose_project_status_tool(client, project_name)
+        if not status["ok"]:
+            raise DockerError(status["error"])
+
+        safe_tail = min(clamp_tail(tail), 100)
+        diagnostics: list[dict[str, Any]] = []
+        errors: list[dict[str, str]] = []
+
+        for container in status["data"]["containers"]:
+            container_ref = container.get("name") or container.get("container")
+            diagnosis = diagnose_container_tool(client, container_ref, tail=safe_tail)
+            if not diagnosis["ok"]:
+                errors.append({"container": container_ref, "error": diagnosis["error"]})
+                continue
+
+            data = diagnosis["data"]
+            summary = data["summary"]
+            inspect_data = data["inspect"]
+            item = {
+                "container": data["container"],
+                "id": inspect_data.get("id"),
+                "name": inspect_data.get("name"),
+                "service": container.get("service"),
+                "image": inspect_data.get("image"),
+                "severity": summary.get("severity"),
+                "status": summary.get("status"),
+                "running": inspect_data.get("running"),
+                "healthy": inspect_data.get("healthy"),
+                "restart_count": inspect_data.get("restart_count"),
+                "issues": summary.get("issues", []),
+                "recommendations": summary.get("recommendations", []),
+                "stats": data.get("stats", []),
+            }
+            if include_logs:
+                item["logs"] = data.get("logs")
+            diagnostics.append(item)
+
+        diagnostics.sort(key=severity_sort_key)
+        counts = {"critical": 0, "warning": 0, "ok": 0}
+        for item in diagnostics:
+            severity = item.get("severity") or "ok"
+            if severity in counts:
+                counts[severity] += 1
+
+        highest_severity = "ok"
+        if counts["critical"]:
+            highest_severity = "critical"
+        elif counts["warning"]:
+            highest_severity = "warning"
+
+        return ok(
+            {
+                "project": project_name,
+                "summary": {
+                    "highest_severity": highest_severity,
+                    "services": status["data"]["summary"]["services"],
+                    "containers": len(diagnostics),
+                    "counts": counts,
+                    "errors": len(errors) + status["data"]["summary"]["errors"],
+                },
+                "services": status["data"]["services"],
+                "containers": diagnostics,
+                "errors": [*status["data"]["errors"], *errors],
             }
         )
     except DockerError as exc:

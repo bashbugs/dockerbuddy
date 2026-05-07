@@ -9,6 +9,8 @@ The first scaffold focuses on useful read-only operations:
 - Check container resource usage
 - Tail container logs
 - Diagnose a container from inspect, stats, and recent logs
+- Diagnose and rank all containers
+- Discover and diagnose Docker Compose projects
 - Summarize Docker disk usage
 - Preview or confirm image pruning
 
@@ -91,6 +93,39 @@ Returns recent logs for a container.
 Combines `docker inspect`, `docker stats --no-stream`, and recent logs into a
 single read-only diagnosis. The response includes a short summary with severity,
 issues, recommendations, plus the underlying inspect, stats, and log evidence.
+
+### `diagnose_all_containers`
+
+Scans containers from `docker ps --all`, diagnoses each one, and returns a
+ranked health summary. Critical containers appear first, then warnings, then
+healthy containers.
+
+Parameters:
+
+- `tail`: recent log lines per container, capped at 100 for this aggregate tool.
+- `include_ok`: include healthy containers in the response.
+- `include_logs`: include per-container log excerpts in the response.
+- `limit`: maximum containers to scan, capped at 100.
+
+### `list_compose_projects`
+
+Discovers Docker Compose projects from container labels and groups them by
+service. Includes project working directory and compose config file labels when
+Docker exposes them.
+
+### `compose_project_status`
+
+Returns service and container status for one Compose project. Pass the Compose
+project name, such as `hermes` or `openclaw`.
+
+### `diagnose_compose_project`
+
+Diagnoses every container in a Compose project and ranks service containers by
+severity. Parameters:
+
+- `project`: Docker Compose project name.
+- `tail`: recent log lines per container, capped at 100.
+- `include_logs`: include per-container log excerpts in the response.
 
 ### `docker_disk_usage`
 

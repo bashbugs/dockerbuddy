@@ -6,10 +6,14 @@ from mcp.server.fastmcp import FastMCP
 
 from docker_buddy_mcp.docker_client import DockerClient
 from docker_buddy_mcp.tools import (
+    compose_project_status_tool,
     container_stats_tool,
+    diagnose_all_containers_tool,
+    diagnose_compose_project_tool,
     diagnose_container_tool,
     docker_disk_usage_tool,
     inspect_container_tool,
+    list_compose_projects_tool,
     list_containers_tool,
     prune_images_tool,
     tail_logs_tool,
@@ -59,6 +63,50 @@ def tail_logs(
 def diagnose_container(container: str, tail: int = 100) -> dict[str, Any]:
     """Combine inspect, stats, and recent logs into a container diagnosis."""
     return diagnose_container_tool(docker, container=container, tail=tail)
+
+
+@mcp.tool()
+def diagnose_all_containers(
+    tail: int = 25,
+    include_ok: bool = True,
+    include_logs: bool = False,
+    limit: int = 50,
+) -> dict[str, Any]:
+    """Diagnose all containers and return a ranked health summary."""
+    return diagnose_all_containers_tool(
+        docker,
+        tail=tail,
+        include_ok=include_ok,
+        include_logs=include_logs,
+        limit=limit,
+    )
+
+
+@mcp.tool()
+def list_compose_projects() -> dict[str, Any]:
+    """List Docker Compose projects discovered from container labels."""
+    return list_compose_projects_tool(docker)
+
+
+@mcp.tool()
+def compose_project_status(project: str) -> dict[str, Any]:
+    """Return service and container status for one Docker Compose project."""
+    return compose_project_status_tool(docker, project=project)
+
+
+@mcp.tool()
+def diagnose_compose_project(
+    project: str,
+    tail: int = 25,
+    include_logs: bool = False,
+) -> dict[str, Any]:
+    """Diagnose all containers in one Docker Compose project."""
+    return diagnose_compose_project_tool(
+        docker,
+        project=project,
+        tail=tail,
+        include_logs=include_logs,
+    )
 
 
 @mcp.tool()
